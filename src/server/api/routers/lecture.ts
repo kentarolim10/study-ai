@@ -169,4 +169,70 @@ export const lectureRouter = createTRPCRouter({
         skipDuplicates: true,
       });
     }),
+
+  exportMarkdown: protectedProcedure
+    .input(z.object({ lectureId: z.string() }))
+    .query(async ({ ctx, input }) => {
+      const lecture = await ctx.prisma.lecture.findUnique({
+        where: { id: input.lectureId },
+        include: { note: true },
+      });
+
+      if (!lecture) {
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "Lecture not found",
+        });
+      }
+
+      const transcript = transcriptSchema.safeParse(lecture.transcript);
+      if (!transcript.success) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "Invalid transcript format",
+        });
+      }
+
+      // Build markdown
+      let md = `# ${lecture.class} - ${lecture.topic}\n\n`;
+
+      // Transcript section
+      if (transcript.data.length > 0) {
+        const text = transcript.data.map((w) => w.word).join(" ");
+        md += `## Transcript\n\n${text}\n\n`;
+      }
+
+      // Keywords section
+      const keywords = keywordSchema.safeParse(lecture.keywords);
+      if (keywords.success && Object.keys(keywords.data).length > 0) {
+        md += "## Key Terms\n\n";
+        for (const [word, importance] of Object.entries(keywords.data)) {
+          md += `- **${word}** (importance: ${importance})\n`;
+        }
+        md += "\n";
+      }
+
+      // Notes section - extract plain text from lexical editor state
+      if (lecture.note?.content) {
+        const editorState = lecture.note.content as any;
+        if (editorState?.root?.children) {
+          const extractText = (nodes: any[]): string => {
+            return nodes
+              .map((node) => {
+                if (node?.type === "text" && node?.text) return node.text;
+                if (node?.children) return extractText(node.children);
+                return "";
+              })
+              .filter(Boolean)
+              .join("\n");
+          };
+          const notesText = extractText(editorState.root.children);
+          if (notesText.trim()) {
+            md += `## Notes\n\n${notesText.trim()}\n`;
+          }
+        }
+      }
+
+      return md;
+    }),
 });
